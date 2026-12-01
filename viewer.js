@@ -6,12 +6,14 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { convertCad, saveFile } from './cad-client.js';
+import { appendSectionFaces, appendSectionSegments } from './section-geometry.js';
 
 const $ = id => document.getElementById(id);
 const viewport = $('viewport');
 const status = $('status');
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(36, 1, 0.001, 100);
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.001, 100);
+const unlitSurface = { value: false };
 const plane = new THREE.Plane();
 const bounds = new THREE.Box3();
 const sphere = new THREE.Sphere();
@@ -33,6 +35,16 @@ const snapMarker = new THREE.Points(new THREE.BufferGeometry().setFromPoints([gu
   new THREE.PointsMaterial({ ...overlay, color: snapColor, size: 11, sizeAttenuation: false }));
 const snapEdge = new LineSegments2(new LineSegmentsGeometry().setPositions([0, 0, 0, 0, 0, 0]),
   new LineMaterial({ ...overlay, color: snapColor, linewidth: 4 }));
+const sectionEdges = new LineSegments2(new LineSegmentsGeometry(),
+  new LineMaterial({ color: '#ffe0ab', linewidth: 1.5, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+const sectionCap = new THREE.Mesh(new THREE.BufferGeometry(),
+  new THREE.MeshBasicMaterial({ color: '#e9a653', side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
+sectionEdges.visible = false;
+sectionCap.visible = false;
+sectionEdges.renderOrder = 1;
+scene.add(sectionCap, sectionEdges);
 for (const object of [guide, measureLine, measureMarkers, snapMarker, snapEdge]) {
   object.visible = false;
   object.frustumCulled = false;
@@ -42,7 +54,7 @@ for (const object of [guide, measureLine, measureMarkers, snapMarker, snapEdge])
 snapMarker.renderOrder = 11;
 const directions = {
   iso: new THREE.Vector3(1, 0.65, 1), front: new THREE.Vector3(0, 0, 1),
-  top: new THREE.Vector3(0, 1, 0.0001), side: new THREE.Vector3(1, 0, 0),
+  top: new THREE.Vector3(0, 1, 0.000001), side: new THREE.Vector3(1, 0, 0),
 };
 
 let renderer;
@@ -60,13 +72,20 @@ viewport.prepend(renderer.domElement);
 camera.position.copy(directions.iso);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.zoomToCursor = true;
+controls.minZoom = 1 / 50;
+controls.maxZoom = 1e6;
 const key = new THREE.DirectionalLight(0xffffff, 2.2);
 key.position.set(4, 6, 5);
-const fill = new THREE.DirectionalLight(0xb0cdff, 1.3);
+const fill = new THREE.DirectionalLight(0xffffff, 1.3);
 fill.position.set(-4, 2, -5);
-scene.add(key, fill, new THREE.HemisphereLight(0xf3f7ff, 0x687787, 1.7));
+scene.add(key, fill, new THREE.HemisphereLight(0xffffff, 0x777777, 1.7));
 
-let root;
+const root = new THREE.Group();
+const models = [];
+scene.add(root);
+let meshParts = new Map();
+let meshes = [];
+let summary = '';
 let entries = [];
 let leaves = [];
 let selected;
@@ -79,19 +98,14 @@ let pendingSnap;
 let previewSnap;
 let convertedModel;
 let stepConversion;
+let sectionEdgesDirty = true;
+let sectionFaceOwners = [];
 
 function render() {
   if (frame) return;
   frame = requestAnimationFrame(() => {
     frame = undefined;
-    if (root) {
-      const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) / 20,
-        controls.minDistance / 100, sphere.radius / 3000);
-      if (camera.near !== near) {
-        camera.near = near;
-        camera.updateProjectionMatrix();
-      }
-    }
+    updateSectionEdges();
     updateSnapPreview();
     renderer.render(scene, camera);
   });
@@ -109,25 +123,33 @@ new ResizeObserver(() => {
   const { clientWidth: width, clientHeight: height } = viewport;
   if (!width || !height) return;
   renderer.setSize(width, height, false);
-  camera.aspect = width / height;
-  camera.updateProjectionMatrix();
+  updateFrustum();
   clearSnapPreview();
   render();
 }).observe(viewport);
 
+function updateFrustum() {
+  const { clientWidth, clientHeight } = viewport;
+  const aspect = clientWidth && clientHeight ? clientWidth / clientHeight : 1;
+  const radius = models.length ? Math.max(sphere.radius, 1e-6) : 1;
+  const halfHeight = 1.08 * radius / Math.min(1, aspect);
+  camera.top = halfHeight;
+  camera.bottom = -halfHeight;
+  camera.right = halfHeight * aspect;
+  camera.left = -camera.right;
+  camera.updateProjectionMatrix();
+}
+
 function fit(direction = camera.position.clone().sub(controls.target)) {
-  if (!root) return;
-  const vertical = THREE.MathUtils.degToRad(camera.fov / 2);
-  const horizontal = Math.atan(Math.tan(vertical) * camera.aspect);
+  if (!models.length) return;
   const radius = Math.max(sphere.radius, 1e-6);
-  const distance = 1.08 * radius / Math.sin(Math.min(vertical, horizontal));
+  const distance = 3 * radius;
   controls.target.copy(sphere.center);
   camera.position.copy(sphere.center).addScaledVector(direction.clone().normalize(), distance);
   camera.near = radius / 3000;
-  camera.far = distance + radius * 150;
-  controls.minDistance = radius / 1e6;
-  controls.maxDistance = distance + radius * 50;
-  camera.updateProjectionMatrix();
+  camera.far = 10 * radius;
+  camera.zoom = 1;
+  updateFrustum();
   controls.update();
   render();
 }
@@ -141,6 +163,7 @@ function partColor(part) {
 
 function updateAppearance() {
   const mode = $('mode').value;
+  unlitSurface.value = mode === 'unlit';
   const ghost = mode === 'ghost';
   const clipping = axis === 'off' || pickMode === 'section' ? [] : [plane];
   edgesMaterial.clippingPlanes = clipping;
@@ -174,16 +197,16 @@ function updateAppearance() {
 
 async function updateEdges() {
   const job = ++edgeJob;
-  const show = $('mode').value === 'edges';
+  const show = ['edges', 'unlit'].includes($('mode').value);
   for (const { edges } of leaves) for (const line of edges) line.visible = show;
   render();
-  if (!show || !root) {
-    $('mesh-info').textContent = root?.userData.summary ?? '';
+  if (!show || !models.length) {
+    $('mesh-info').textContent = summary;
     return;
   }
-  const cache = root.userData.edgeCache;
-  $('mesh-info').textContent = `${root.userData.summary} · Building edges…`;
+  $('mesh-info').textContent = `${summary} · Building edges…`;
   for (const part of leaves) {
+    const cache = part.edgeCache;
     for (const mesh of part.meshes.slice(part.edges.length)) {
       await new Promise(resolve => requestAnimationFrame(resolve));
       if (job !== edgeJob) return;
@@ -196,28 +219,34 @@ async function updateEdges() {
       render();
     }
   }
-  $('mesh-info').textContent = root.userData.summary;
+  $('mesh-info').textContent = summary;
 }
 
-function updateCut() {
+function updateCut(position) {
   clearSnapPreview();
-  const active = axis !== 'off' && !!root;
+  const active = axis !== 'off' && models.length > 0;
   $('coordinate').disabled = !active;
   $('cut').disabled = !active;
   $('flip').disabled = !active;
   $('pick-section').disabled = !active;
+  $('view-section').disabled = !active;
+  for (const option of $('measure-snap').querySelectorAll('[data-section]')) option.disabled = !active;
+  if (!active && $('measure-snap').selectedOptions[0]?.disabled) $('measure-snap').value = 'surface';
   guide.visible = active && pickMode === 'section';
   if (!active) {
     $('coordinate').value = '';
     return;
   }
-  const fraction = Number($('cut').value) / 1000;
-  const position = THREE.MathUtils.lerp(bounds.min[axis], bounds.max[axis], fraction);
+  const min = bounds.min[axis];
+  const max = bounds.max[axis];
+  if (position !== undefined && max > min) $('cut').value = 1000 * THREE.MathUtils.clamp((position - min) / (max - min), 0, 1);
+  const cut = THREE.MathUtils.lerp(min, max, Number($('cut').value) / 1000);
   const sign = $('flip').checked ? -1 : 1;
+  if (plane.normal[axis] !== sign || plane.constant !== -sign * cut) invalidateSectionEdges();
   plane.normal.set(0, 0, 0);
   plane.normal[axis] = sign;
-  plane.constant = -sign * position;
-  $('coordinate').value = Number((position * 1000).toFixed(3));
+  plane.constant = -sign * cut;
+  $('coordinate').value = Number((cut * 1000).toFixed(3));
   if (guide.visible) {
     bounds.getCenter(guideStart);
     guideEnd.copy(guideStart);
@@ -258,7 +287,8 @@ function updatePickHint() {
     hint.textContent = `Click the ${axis.toUpperCase()} guide or a point on the model.`;
   } else if (measuring) {
     const next = measurePoints.length ? 'second' : 'first';
-    const targets = { surface: 'on the model', edge: 'near a mesh edge', vertex: 'near a mesh vertex', free: 'in the view plane or enter X, Y, Z' };
+    const targets = { surface: 'on the model', edge: 'near a mesh edge', vertex: 'near a mesh vertex',
+      'section-edge': 'near a cut edge', 'section-plane': 'on the section plane', free: 'in the view plane or enter X, Y, Z' };
     hint.textContent = `Pick the ${next} point ${targets[snap]}.`;
   } else if (measurePoints.length === 2) {
     const distance = measurePoints[0].distanceTo(measurePoints[1]) * 1000;
@@ -343,14 +373,54 @@ function snapFeature(hit, snap) {
   return closest;
 }
 
+function invalidateSectionEdges() {
+  sectionEdgesDirty = true;
+  sectionEdges.visible = false;
+  sectionCap.visible = false;
+}
+
+function updateSectionEdges() {
+  const active = axis !== 'off' && pickMode !== 'section' && models.length > 0;
+  if (!active) {
+    sectionEdges.visible = false;
+    sectionCap.visible = false;
+    return;
+  }
+  if (sectionEdgesDirty) {
+    const positions = [];
+    const faces = [];
+    sectionFaceOwners = [];
+    for (const part of leaves) {
+      if (!part.visible) continue;
+      const start = positions.length;
+      for (const mesh of part.meshes) appendSectionSegments(mesh, plane, positions);
+      appendSectionFaces(positions.slice(start), axis, -plane.constant / plane.normal[axis], faces);
+      const owner = meshParts.get(part.meshes[0]);
+      while (sectionFaceOwners.length * 9 < faces.length) sectionFaceOwners.push(owner);
+    }
+    sectionEdges.geometry.dispose();
+    sectionEdges.geometry = new LineSegmentsGeometry();
+    sectionEdges.geometry.instanceCount = 0;
+    if (positions.length) sectionEdges.geometry.setPositions(positions);
+    sectionCap.geometry.dispose();
+    sectionCap.geometry = new THREE.BufferGeometry();
+    sectionCap.geometry.setAttribute('position', new THREE.Float32BufferAttribute(faces, 3));
+    sectionEdgesDirty = false;
+  }
+  sectionEdges.visible = sectionEdges.geometry.instanceCount > 0;
+  sectionCap.visible = sectionCap.geometry.attributes.position.count > 0;
+}
+
 function select(entry) {
   selected = entry;
   $('inspector').hidden = !entry;
+  $('remove-model').hidden = !entry?.model;
   if (entry) $('selected-name').textContent = entry.name;
   updateAppearance();
 }
 
 function updateVisibility() {
+  invalidateSectionEdges();
   clearSnapPreview();
   for (const part of leaves) {
     // A mesh node may be the transform parent of another selectable component.
@@ -363,9 +433,11 @@ function updateVisibility() {
   render();
 }
 
-function buildTree(parser) {
+function buildModel(scene, parser, name) {
   const meshParts = new Map();
   const hierarchy = [];
+  const parts = [];
+  const edgeCache = new Map();
   let triangles = 0;
 
   function visit(object, container) {
@@ -386,6 +458,11 @@ function buildTree(parser) {
         function cloneMaterial(source) {
           if (!clones.has(source)) {
             const material = source.clone();
+            if (material.isMeshStandardMaterial) material.onBeforeCompile = shader => {
+              shader.uniforms.unlitSurface = unlitSurface;
+              shader.fragmentShader = `uniform bool unlitSurface;\n${shader.fragmentShader.replace('#include <opaque_fragment>',
+                'if (unlitSurface) outgoingLight = diffuseColor.rgb;\n#include <opaque_fragment>')}`;
+            };
             clones.set(source, material);
             const emissive = material.emissive?.clone().multiplyScalar(material.emissiveIntensity);
             if (emissive) material.emissiveIntensity = 1;
@@ -398,10 +475,10 @@ function buildTree(parser) {
         meshParts.set(mesh, entry);
       }
       if (meshes.length) {
-        const auto = new THREE.Color().setHSL((leaves.length * 0.61803399 + 0.54) % 1, 0.51, 0.63, THREE.SRGBColorSpace);
-        const part = { meshes, materials, auto, visible: true, edges: [] };
+        const auto = new THREE.Color().setHSL(((leaves.length + parts.length) * 0.61803399 + 0.54) % 1, 0.51, 0.63, THREE.SRGBColorSpace);
+        const part = { meshes, materials, auto, visible: true, edges: [], edgeCache };
         entry.parts.push(part);
-        leaves.push(part);
+        parts.push(part);
       }
     }
     for (const child of object.children) visit(child, entry.children);
@@ -409,12 +486,15 @@ function buildTree(parser) {
     if (entry.parts.length) container.push(entry);
   }
 
-  for (const child of root.children) visit(child, hierarchy);
-  if (!leaves.length) throw new Error('This model has no renderable mesh components.');
-  const format = new Intl.NumberFormat();
-  root.userData.summary = `${format.format(leaves.length)} components · ${format.format(triangles)} triangles`;
-  root.userData.edgeCache = new Map();
-  root.userData.meshParts = meshParts;
+  for (const child of scene.children) visit(child, hierarchy);
+  if (!parts.length) throw new Error('This model has no renderable mesh components.');
+  const model = { scene, name, parts, meshParts, triangles };
+  model.entry = { name, originalName: name, children: hierarchy, parts, model };
+  return model;
+}
+
+function renderTree() {
+  entries = [];
 
   function renderList(nodes) {
     const list = document.createElement('ul');
@@ -422,6 +502,7 @@ function buildTree(parser) {
       const item = document.createElement('li');
       const row = document.createElement('div');
       row.className = 'part';
+      row.classList.toggle('model', !!entry.model);
       entry.checkbox = document.createElement('input');
       entry.checkbox.type = 'checkbox';
       entry.checkbox.setAttribute('aria-label', `Show ${entry.name}`);
@@ -444,7 +525,41 @@ function buildTree(parser) {
     return list;
   }
 
-  $('tree').replaceChildren(renderList(hierarchy));
+  $('tree').replaceChildren(models.length ? renderList(models.map(model => model.entry)) : 'Open a model to inspect its components.');
+}
+
+function refreshModels(reset) {
+  const cut = axis === 'off' ? undefined : -plane.constant / plane.normal[axis];
+  leaves = models.flatMap(model => model.parts);
+  meshParts = new Map(models.flatMap(model => [...model.meshParts]));
+  meshes = [...meshParts.keys()];
+  const format = new Intl.NumberFormat();
+  const triangles = models.reduce((total, model) => total + model.triangles, 0);
+  summary = models.length ? `${format.format(leaves.length)} components · ${format.format(triangles)} triangles` : '';
+  renderTree();
+  $('filename').textContent = models.length > 1 ? `${models.length} models` : models[0]?.name ?? 'Local CAD workspace';
+  $('measure').disabled = $('measure-snap').disabled = !models.length;
+  if (reset) {
+    measurePoints.length = 0;
+    setPickMode(undefined);
+    updateMeasurement();
+    setAxis('off');
+  }
+  select(reset ? undefined : selected);
+  updateVisibility();
+  updateEdges();
+  if (!reset) updateCut(cut);
+  fit(reset ? directions.iso : undefined);
+}
+
+function removeModel(model) {
+  root.remove(model.scene);
+  models.splice(models.indexOf(model), 1);
+  dispose(model.scene);
+  if (convertedModel?.model === model) {
+    convertedModel = undefined;
+    $('save-converted').hidden = true;
+  }
 }
 
 function dispose(object) {
@@ -480,7 +595,7 @@ async function loadStl(url, name, progress) {
   return { scene: model };
 }
 
-async function load(url, name, local = false, onProgress) {
+async function load(url, name, local = false, onProgress, append = false) {
   const current = ++request;
   if (!onProgress) {
     status.hidden = false;
@@ -492,43 +607,29 @@ async function load(url, name, local = false, onProgress) {
       if (onProgress) onProgress(progress.loaded / progress.total);
       else status.textContent = `Loading ${name} · ${Math.round(progress.loaded / progress.total * 100)}%`;
     };
-    const model = /\.stl$/i.test(name)
+    const loaded = /\.stl$/i.test(name)
       ? await loadStl(url, name, reportProgress)
       : await new GLTFLoader().loadAsync(url, reportProgress);
     if (current !== request) {
-      dispose(model.scene);
+      dispose(loaded.scene);
       return;
     }
-    if (!model.scene.getObjectByProperty('isMesh', true)) {
-      dispose(model.scene);
-      throw new Error('This GLB contains no meshes.');
+    let model;
+    try {
+      model = buildModel(loaded.scene, loaded.parser, name);
+    } catch (error) {
+      dispose(loaded.scene);
+      throw error;
     }
-    if (root) {
-      scene.remove(root);
-      dispose(root);
-    }
-    edgeJob++;
-    root = model.scene;
-    entries = [];
-    leaves = [];
-    selected = undefined;
-    buildTree(model.parser);
-    scene.add(root);
+    const reset = !append || !models.length;
+    if (!append) for (const previous of [...models]) removeModel(previous);
+    models.push(model);
+    root.add(model.scene);
     bounds.setFromObject(root);
     bounds.getBoundingSphere(sphere);
-    $('filename').textContent = name;
     status.hidden = true;
-    $('measure').disabled = false;
-    $('measure-snap').disabled = false;
-    measurePoints.length = 0;
-    setPickMode(undefined);
-    updateMeasurement();
-    setAxis('off');
-    select(undefined);
-    updateVisibility();
-    updateEdges();
-    fit(directions.iso);
-    return true;
+    refreshModels(reset);
+    return model;
   } catch (error) {
     if (current !== request) return;
     status.hidden = false;
@@ -554,9 +655,33 @@ function setRay(x, y) {
   return rect;
 }
 
-function modelHit() {
-  const hits = raycaster.intersectObjects([...root.userData.meshParts.keys()], false);
-  return hits.find(result => axis === 'off' || pickMode === 'section' || plane.distanceToPoint(result.point) >= 0);
+function modelHit(includeCap = false) {
+  const hits = raycaster.intersectObjects(meshes, false);
+  if (includeCap) {
+    updateSectionEdges();
+    if (sectionCap.visible) raycaster.intersectObject(sectionCap, false, hits);
+  }
+  return hits.find(result => result.object === sectionCap || axis === 'off' || pickMode === 'section' || plane.distanceToPoint(result.point) >= 0);
+}
+
+function measurementFeature(mode) {
+  if (mode === 'section-plane') {
+    const point = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+    if (point && Math.abs(point.clone().project(camera).z) <= 1) return { point };
+    return;
+  }
+  if (mode === 'section-edge') {
+    updateSectionEdges();
+    if (!sectionEdges.visible) return;
+    sectionEdges.material.resolution.set(canvas.clientWidth, canvas.clientHeight);
+    raycaster.params.Line2 = { threshold: 18 };
+    const hit = raycaster.intersectObject(sectionEdges, false)[0];
+    if (!hit) return;
+    const { instanceStart, instanceEnd } = sectionEdges.geometry.attributes;
+    const segment = [instanceStart, instanceEnd].map(attribute => new THREE.Vector3().fromBufferAttribute(attribute, hit.faceIndex));
+    return { point: plane.projectPoint(hit.pointOnLine, hit.pointOnLine), segment };
+  }
+  return snapFeature(modelHit(mode === 'surface'), mode);
 }
 
 function clearSnapPreview() {
@@ -574,7 +699,7 @@ function updateSnapPreview() {
   const { x, y, mode } = pendingSnap;
   pendingSnap = undefined;
   setRay(x, y);
-  const feature = snapFeature(modelHit(), mode);
+  const feature = measurementFeature(mode);
   previewSnap = { x, y, mode, feature };
   snapMarker.visible = !!feature;
   snapEdge.visible = !!feature?.segment;
@@ -591,7 +716,7 @@ function updateSnapPreview() {
 
 function queueSnapPreview(event) {
   const mode = measureSnap.value;
-  if (pickMode !== 'measure' || (mode !== 'edge' && mode !== 'vertex')) return;
+  if (pickMode !== 'measure' || mode === 'surface' || mode === 'free') return;
   pendingSnap = { x: event.clientX, y: event.clientY, mode };
   render();
 }
@@ -609,7 +734,7 @@ canvas.addEventListener('pointerdown', event => {
   down = event.isPrimary && event.button === 0 ? [event.clientX, event.clientY] : undefined;
 });
 canvas.addEventListener('pointerup', event => {
-  if (!root || !down || event.button !== 0 || Math.hypot(event.clientX - down[0], event.clientY - down[1]) > 4) return;
+  if (!models.length || !down || event.button !== 0 || Math.hypot(event.clientX - down[0], event.clientY - down[1]) > 4) return;
   const rect = setRay(event.clientX, event.clientY);
   const snap = measureSnap.value;
   if (pickMode === 'measure' && snap === 'free') {
@@ -629,18 +754,18 @@ canvas.addEventListener('pointerup', event => {
   }
   if (pickMode === 'measure') {
     const exactPreview = previewSnap?.mode === snap && previewSnap.x === event.clientX && previewSnap.y === event.clientY;
-    const feature = exactPreview ? previewSnap.feature : snapFeature(modelHit(), snap);
+    const feature = exactPreview ? previewSnap.feature : measurementFeature(snap);
     clearSnapPreview();
     if (feature) addMeasurePoint(feature.point);
     return;
   }
-  const hit = modelHit();
+  const hit = modelHit(pickMode !== 'section');
   if (pickMode === 'section') {
     if (hit) setCutPosition(hit.point[axis]);
     return;
   }
   if (hit) {
-    const entry = root.userData.meshParts.get(hit.object);
+    const entry = hit.object === sectionCap ? sectionFaceOwners[hit.faceIndex] : meshParts.get(hit.object);
     select(entry);
     entry.button.scrollIntoView({ block: 'nearest' });
   } else if (selected) select(undefined);
@@ -674,7 +799,12 @@ $('coordinate').addEventListener('change', event => setCutPosition(event.target.
 $('coordinate').addEventListener('keydown', event => {
   if (event.key === 'Enter') event.target.blur();
 });
-$('flip').addEventListener('change', updateCut);
+$('flip').addEventListener('change', () => updateCut());
+$('view-section').addEventListener('click', () => {
+  const direction = plane.normal.clone().negate();
+  if (axis === 'y') direction.z = 0.000001;
+  fit(direction);
+});
 $('pick-section').addEventListener('click', () => setPickMode(pickMode === 'section' ? undefined : 'section'));
 $('measure').addEventListener('click', () => {
   const mode = pickMode === 'measure' ? undefined : 'measure';
@@ -685,6 +815,7 @@ $('measure').addEventListener('click', () => {
 measureSnap.addEventListener('change', () => {
   clearSnapPreview();
   updatePickHint();
+  render();
 });
 $('measure-coordinates').addEventListener('submit', event => {
   event.preventDefault();
@@ -712,6 +843,17 @@ $('color').addEventListener('input', event => {
 $('reset-color').addEventListener('click', () => {
   for (const part of selected.parts) part.override = undefined;
   updateAppearance();
+});
+$('remove-model').addEventListener('click', () => {
+  if (!selected?.model) return;
+  removeModel(selected.model);
+  selected = undefined;
+  measurePoints.length = 0;
+  setPickMode(undefined);
+  updateMeasurement();
+  bounds.setFromObject(root);
+  bounds.getBoundingSphere(sphere);
+  refreshModels(!models.length);
 });
 // Share of the overall bar per stage. Reading, transfer and writing report no
 // percentage from OpenCascade, so they show a busy stripe within their share.
@@ -783,14 +925,9 @@ function conversionProgress(name) {
   };
 }
 
-async function openModel(file) {
-  if (stepConversion) return;
+async function openModel(file, append) {
   if (/\.(glb|stl)$/i.test(file.name)) {
-    if (await load(URL.createObjectURL(file), file.name, true)) {
-      convertedModel = undefined;
-      $('save-converted').hidden = true;
-    }
-    return;
+    return load(URL.createObjectURL(file), file.name, true, undefined, append);
   }
   if (!/\.st(e)?p$/i.test(file.name)) {
     status.hidden = false;
@@ -800,7 +937,6 @@ async function openModel(file) {
   ++request;
   const controller = new AbortController();
   stepConversion = controller;
-  $('file').disabled = true;
   $('cancel-conversion').hidden = false;
   status.hidden = true;
   const progress = conversionProgress(file.name);
@@ -810,29 +946,45 @@ async function openModel(file) {
     const blob = await response.blob();
     $('cancel-conversion').hidden = true;
     progress.set('open', 0);
-    if (await load(URL.createObjectURL(blob), file.name, true, fraction => progress.set('open', fraction))) {
-      convertedModel = { blob, name: file.name.replace(/\.[^.]+$/, '.glb') };
+    const model = await load(URL.createObjectURL(blob), file.name, true, fraction => progress.set('open', fraction), append);
+    if (model) {
+      convertedModel = { model, blob, name: file.name.replace(/\.[^.]+$/, '.glb') };
       $('save-converted').hidden = false;
     }
+    return model;
   } catch (error) {
     status.hidden = false;
     status.textContent = controller.signal.aborted ? 'STEP conversion canceled.' : `Could not convert ${file.name}. ${error.message}`;
   } finally {
     progress.stop();
     stepConversion = undefined;
-    $('file').disabled = false;
     $('cancel-conversion').hidden = true;
   }
 }
 
-$('file').addEventListener('change', event => {
-  const [file] = event.target.files;
-  if (file) openModel(file);
-  event.target.value = '';
+const modelInputs = [$('file'), $('add-models')];
+for (const input of modelInputs) input.addEventListener('change', async () => {
+  const files = [...input.files];
+  input.value = '';
+  if (!files.length || modelInputs.some(field => field.disabled)) return;
+  for (const field of modelInputs) field.disabled = true;
+  const errors = [];
+  try {
+    for (const file of files) {
+      if (!await openModel(file, input.id === 'add-models')) errors.push(status.textContent);
+    }
+    if (errors.length) {
+      status.textContent = errors.join(' ');
+      status.hidden = false;
+    }
+  } finally {
+    for (const field of modelInputs) field.disabled = false;
+  }
 });
 $('cancel-conversion').addEventListener('click', () => stepConversion?.abort());
 $('save-converted').addEventListener('click', () => {
   if (convertedModel) saveFile(convertedModel.blob, convertedModel.name);
 });
 
+for (const input of modelInputs) input.disabled = false;
 load('./model.glb', 'model.glb');

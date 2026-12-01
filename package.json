@@ -2,7 +2,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node serve.mjs"
+    "start": "node serve.mjs",
+    "smoke": "node smoke-run.mjs"
   },
   "dependencies": {
     "three": "0.180.0"

@@ -47,13 +47,15 @@ const box = makeEntity('rectangle', p(0, 0), p(10, 10));
 const openedBox = trimFence([box], p(5, -5), p(5, 2)).entities;
 assert.deepEqual(openedBox, [{ type: 'polyline', points: [p(10, 0), p(10, 10), p(0, 10), p(0, 0)] }]);
 
-const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
+const browser = await chromium.launch({ channel: process.env.CI ? 'chromium' : 'chrome', args: ['--enable-unsafe-swiftshader'] });
 try {
-  const page = await browser.newPage({ viewport: { width: 1240, height: 880 } });
+  const context = await browser.newContext({ viewport: { width: 1240, height: 880 } });
+  const page = await context.newPage();
   const errors = [];
   const modelRequests = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (request.url().endsWith('/model.glb')) modelRequests.push(request.url()); });
+  if (process.env.CAD_SMOKE_MODEL) await page.route('**/model.glb', route => route.fulfill({ path: process.env.CAD_SMOKE_MODEL }));
   const url = new URL(process.env.STEP_VIEWER_TEST_URL ?? 'http://127.0.0.1:8080/');
   url.searchParams.set('mode', 'drawing');
   await page.goto(url.href);
@@ -88,7 +90,7 @@ try {
     await form.locator('[name="y"]').fill(String(y));
     await page.keyboard.press('Enter');
   };
-  const drawing = () => page.evaluate(() => JSON.parse(localStorage.getItem('cad-workspace-drawing-v1')));
+  const drawing = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('cad-workspace-drawing-v1')));
   async function draw(name, a, b) {
     await tool(name);
     await enter(...a);
@@ -289,8 +291,9 @@ try {
   assert.equal(modelRequests.length, 1);
   if (process.env.STEP_VIEWER_TEST_STEP) {
     const input = page.locator('#file');
-    await input.setInputFiles(process.env.STEP_VIEWER_TEST_STEP);
+    await page.locator('#add-models').setInputFiles(process.env.STEP_VIEWER_TEST_STEP);
     await page.locator('#save-converted').waitFor({ timeout: 120000 });
+    assert.equal(await page.locator('.model').count(), 2);
     const glb = await download('Save GLB');
     const bytes = await readFile(await glb.path());
     assert.equal(bytes.toString('ascii', 0, 4), 'glTF');
@@ -298,7 +301,24 @@ try {
     await input.setInputFiles({ name, mimeType: 'model/gltf-binary', buffer: bytes });
     await page.waitForFunction(expected => document.getElementById('filename').textContent === expected, name);
     assert.ok(await page.locator('#save-converted').isHidden());
+    assert.equal(await page.locator('.model').count(), 1);
   }
+  await page.waitForFunction(() => localStorage.getItem('cad-workspace-drawing-v1') === sessionStorage.getItem('cad-workspace-drawing-v1'));
+  const secondTab = await context.newPage();
+  await secondTab.goto(url.href);
+  await page.getByRole('button', { name: '2D Drawing' }).click();
+  const draft = await drawing();
+  await page.keyboard.press('n');
+  assert.equal((await drawing()).entities.length, 0);
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('cad-workspace-drawing-v1')).entities.length === 0);
+  await secondTab.locator('#drawing-file').setInputFiles({ name: 'second-tab.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(draft)) });
+  await secondTab.waitForFunction(() => document.getElementById('drawing-status').textContent.includes('Another tab'));
+  const sharedCount = await page.evaluate(() => JSON.parse(localStorage.getItem('cad-workspace-drawing-v1')).entities.length);
+  assert.equal(sharedCount, 0, 'A stale tab must not replace the shared draft');
+  await secondTab.reload();
+  assert.match(await secondTab.locator('#drawing-count').innerText(), /^12 shapes/, 'The conflicted tab should recover its own draft');
+  assert.equal(await secondTab.locator('#drawing-name').innerText(), 'second-tab');
+  await secondTab.close();
   assert.deepEqual(errors, []);
   console.log('2D drafting and workspace switching passed');
 } finally {

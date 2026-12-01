@@ -37,7 +37,7 @@ const types = {
   '.js': 'text/javascript; charset=utf-8',
   '.glb': 'model/gltf-binary',
 };
-const files = new Set(['/index.html', '/viewer.css', '/viewer.js', '/drawing.js', '/drawing-geometry.js', '/cad-client.js', '/model.glb']);
+const files = new Set(['/index.html', '/viewer.css', '/viewer.js', '/section-geometry.js', '/drawing.js', '/drawing-geometry.js', '/cad-client.js', '/model.glb']);
 if (sharing) files.delete('/model.glb');
 const server = createServer(async (request, response) => {
   const port = request.socket.localPort;

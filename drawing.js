@@ -25,6 +25,11 @@ const prompts = {
 let entities = [];
 let selected = new Set();
 let drawingName = 'Untitled drawing';
+let sharedDraft;
+let draftWarning;
+let panelStatus = '';
+const draftConflict = 'Another tab has a different recovery draft.';
+const tabDraftWarning = `${draftConflict} This tab keeps its own draft. Use Save drawing before closing it.`;
 let tool = 'select';
 let anchor;
 let cursor;
@@ -63,16 +68,30 @@ function drawingText() {
   return JSON.stringify({ version: 1, units: 'mm', name: drawingName, entities });
 }
 
+let tabDraft;
+try { sharedDraft = localStorage.getItem(storageKey); } catch {}
+try { tabDraft = sessionStorage.getItem(storageKey); } catch {}
 try {
-  const saved = localStorage.getItem(storageKey);
+  const saved = tabDraft ?? sharedDraft;
   if (saved) {
     entities = readDrawing(saved);
     const name = JSON.parse(saved).name;
     if (typeof name === 'string' && name.trim()) drawingName = name.slice(0, 150);
+    if (tabDraft && tabDraft !== sharedDraft) {
+      sharedDraft = tabDraft;
+      draftWarning = tabDraftWarning;
+    }
   }
 } catch {
   // The drawing still works when storage is unavailable or its previous contents are invalid.
 }
+
+window.addEventListener('storage', event => {
+  if (event.key === storageKey && tabDraft && event.newValue !== sharedDraft) {
+    draftWarning = tabDraftWarning;
+    showDrawingStatus();
+  }
+});
 
 function setWorkspace(mode) {
   const drawing = mode === 'drawing';
@@ -107,7 +126,12 @@ function updatePanel(message) {
   $('enter-point').disabled = !acceptsPoint() || !!arrayState;
   $('enter-length').disabled = tool !== 'line' || !anchor || !!arrayState;
   refreshEntry();
-  $('drawing-status').textContent = message ?? (editingText !== undefined ? 'Edit the note and press Enter to apply.' : tool === 'move' && !selected.size ? 'Select one or more shapes before choosing Move.' : prompts[tool][anchor ? 1 : 0]);
+  panelStatus = message ?? (editingText !== undefined ? 'Edit the note and press Enter to apply.' : tool === 'move' && !selected.size ? 'Select one or more shapes before choosing Move.' : prompts[tool][anchor ? 1 : 0]);
+  showDrawingStatus();
+}
+
+function showDrawingStatus() {
+  $('drawing-status').textContent = draftWarning ? `${panelStatus} ${draftWarning}` : panelStatus;
 }
 
 function setTool(next) {
@@ -130,9 +154,32 @@ function setTool(next) {
 }
 
 function saveDraft() {
-  try { localStorage.setItem(storageKey, drawingText()); }
-  catch { return false; }
-  return true;
+  const text = drawingText();
+  let savedInTab = false;
+  try {
+    sessionStorage.setItem(storageKey, text);
+    savedInTab = true;
+    tabDraft = text;
+  } catch {}
+  const unavailable = () => {
+    draftWarning = savedInTab ? 'Autosave is available in this tab only. Use Save drawing before closing it.'
+      : 'Browser autosave is unavailable. Use Save drawing to keep your work.';
+    showDrawingStatus();
+  };
+  const saveShared = () => {
+    try {
+      if (localStorage.getItem(storageKey) !== sharedDraft) {
+        draftWarning = savedInTab ? tabDraftWarning : `${draftConflict} Use Save drawing to keep your work.`;
+      } else {
+        localStorage.setItem(storageKey, text);
+        sharedDraft = text;
+        draftWarning = undefined;
+      }
+      showDrawingStatus();
+    } catch { unavailable(); }
+  };
+  if (navigator.locks) navigator.locks.request(storageKey, saveShared).catch(unavailable);
+  else saveShared();
 }
 
 function commit(next, selection = new Set(), message, name = drawingName) {
@@ -150,7 +197,7 @@ function commit(next, selection = new Set(), message, name = drawingName) {
   anchor = undefined;
   lineAim = undefined;
   stopEntry();
-  if (!saveDraft()) message = 'Browser autosave is unavailable. Use Save drawing to keep your work.';
+  saveDraft();
   updatePanel(message);
   render();
   return true;
@@ -165,7 +212,8 @@ function restore(from, to) {
   anchor = undefined;
   lineAim = undefined;
   stopEntry();
-  updatePanel(saveDraft() ? undefined : 'Browser autosave is unavailable. Use Save drawing to keep your work.');
+  saveDraft();
+  updatePanel();
   render();
 }
 

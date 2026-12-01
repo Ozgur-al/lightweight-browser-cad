@@ -27,11 +27,21 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Install the three.js runtime
-        run: npm ci --omit=dev
+      - name: Install runtime and browser test dependencies
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright-core install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --target .local-ocp cadquery-ocp-novtk==7.9.3.1.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --target .local-cad ezdxf==1.4.5 reportlab==4.4.4
 
       - name: Build the DWG helper
         run: dotnet publish dwg-tool/DwgBridge.csproj -c Release -o .local-dwg-tool
+
+      - name: Test the viewer, drawing editor, and converters
+        run: npm run smoke
 
       - name: Package the workspace
         run: python windows-setup/build.py

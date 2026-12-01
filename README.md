@@ -8,10 +8,12 @@ To share the workspace with people on your local subnet, double-click `Share Vie
 
 Use **Open model** for `.glb`, `.stp`, `.step`, or `.stl`. ASCII and binary STL files open directly in the browser as a single mesh. STL files have no unit metadata, so the viewer treats their coordinates as millimeters. STEP files are converted locally with OpenCascade and open automatically when conversion finishes. Use **Save GLB** to keep a converted copy or **Cancel conversion** to stop a pending conversion. The local launcher can also open an optional `model.glb` placed beside it.
 
-- **Display** offers shaded, shaded with feature edges, triangle wireframe, and transparent modes. Choose imported colors, automatic component colors, or monochrome.
-- **Section view** clips along one viewer axis at a time. Use the slider, enter a coordinate in millimeters relative to the viewer origin, or click **Pick on axis or model** and choose a point on the highlighted axis guide or model. **Flip cut direction** shows the other side.
-- **Zoom** follows the cursor and supports close inspection. **Fit** restores the full model view.
+- **Add models** loads one or more files into the current scene at their original coordinates. Use **Open model** to replace the scene. Select a filename in the assembly tree to hide, isolate, or remove the entire model.
+- **Display** offers shaded, shaded with feature edges, unlit with feature edges, triangle wireframe, and transparent modes. Use **Unlit + edges** to see the chosen color palette without lighting changes.
+- **Section view** clips along one viewer axis at a time. Closed cut outlines have an amber fill and open cuts show an outline. Use the slider, enter a coordinate in millimeters relative to the viewer origin, or pick a point on the model or axis guide. **Flip cut direction** shows the other side.
+- The viewer uses orthographic projection throughout, so depth does not change the apparent size of a part. Scroll to zoom around the cursor. **Fit** frames all loaded models.
 - **Measure** gives the straight-line distance in millimeters between two endpoints. Choose a surface point, a mesh edge or vertex, or a free-space point for each endpoint. Hover in edge or vertex mode to preview the snap target in cyan. Free-space clicks land in a plane parallel to the screen at the orbit target or the first endpoint's depth. To set an exact free-space position, enter X, Y, and Z in millimeters relative to the viewer origin and click **Add point**.
+- To measure across a slice, turn on a section and click **Look at section**. Choose **Section plane** to place points directly on the plane, or **Section edge** to highlight and snap to the cut outline. The outline follows the model's triangles.
 - **Assembly** lets you select from the tree or click the visible model. Use the checkboxes to hide components. The selected component's inspector provides recoloring, isolation, and color reset. Color changes last for the current viewing session.
 
 ## 2D Drawing
@@ -27,7 +29,7 @@ Use **Open model** for `.glb`, `.stp`, `.step`, or `.stl`. ASCII and binary STL 
 - **Measure** adds a dimension between two picked points. Use **Undo** and **Redo** to step through edits.
 - Press **T** to add a text note. Enter its content and height in millimeters, then click the drawing or enter X and Y to place it. Select a note and press **Shift+T** to edit it. Notes are included in JSON, DXF, DWG, and PDF exports.
 - **Open drawing** accepts JSON, DXF, and DWG. DXF and DWG imports bring editable model-space geometry into the drawing and convert declared units to millimeters. Curves can become approximated paths, and the import reports unsupported entities. The editor uses a single drawing space with simplified geometry and text.
-- The browser autosaves the current drawing. **Save drawing** keeps an editable JSON file. Export to DXF, DWG (AutoCAD 2000 format), or a one-page vector PDF fitted to A4. CAD exports write millimeter coordinates and represent measurements as lines and text.
+- The browser keeps each tab's draft across reloads. If another tab has updated the shared recovery draft, use **Save drawing** to keep this tab's work as editable JSON before closing it. Export to DXF, DWG (AutoCAD 2000 format), or a one-page vector PDF fitted to A4. CAD exports write millimeter coordinates and represent measurements as lines and text.
 
 ## Setup on another machine
 
@@ -52,4 +54,6 @@ After installing the converters, restart `Open Viewer.cmd`. All format conversio
 
 To rebuild the smaller setup ZIP after installing the Node dependency and publishing the DWG helper, run `python windows-setup/build.py`.
 
-The prototype displays mesh-based feature edges and open visual sections. The selectable units are the exported assembly components. A component may contain multiple CAD bodies.
+To run the release smoke tests locally, install the converters above and run `npm install` followed by `npm run smoke`. The tests generate their own models and use local Chrome.
+
+Feature edges and section outlines follow the model's triangles. The selectable units are the exported assembly components. A component may contain multiple CAD bodies.

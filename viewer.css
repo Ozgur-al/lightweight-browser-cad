@@ -50,8 +50,10 @@ button:hover, .button:hover { background: #303e50; }
 .upload { position: relative; flex: none; background: #a7d7ff; color: #121f2e; font-weight: 650; }
 .upload:hover { background: #c3e3ff; }
 .upload input { position: absolute; inset: 0; width: 100%; opacity: 0; }
+.upload:has(input:disabled) { opacity: .55; cursor: default; }
 select { color: #e8edf7; }
 .segmented, .actions { display: flex; gap: .35rem; }
+.actions { flex-wrap: wrap; }
 .segmented button { flex: 1; }
 button[aria-pressed="true"] { background: #254362; border-color: #5287b7; color: #e0f2ff; }
 .cut-label { margin-top: .45rem; }
@@ -70,6 +72,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .part { display: flex; align-items: center; gap: .35rem; }
 .part button { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 1px solid transparent; }
 .part button:hover, .part button[aria-current="true"] { background: #273b50; color: #e7f4ff; }
+.part.model button { font-weight: 650; }
 .swatch { display: inline-block; width: .62rem; height: .62rem; margin-right: .5rem; border-radius: 50%; }
 #selected-name { overflow-wrap: anywhere; }
 #inspector .actions { margin-top: .55rem; }
