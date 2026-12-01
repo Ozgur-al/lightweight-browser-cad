@@ -17,7 +17,7 @@
       <button data-workspace="drawing" data-key="Shift+B" aria-pressed="false">2D Drawing</button>
     </nav>
     <div id="model-files" class="actions">
-      <label class="button upload" title="Open a GLB or convert a STEP file locally">Open model<input id="file" type="file" accept=".glb,.stp,.step,model/gltf-binary,model/step"></label>
+      <label class="button upload" title="Open a GLB, STEP, or STL model">Open model<input id="file" type="file" accept=".glb,.stp,.step,.stl,model/gltf-binary,model/step,model/stl"></label>
       <button id="save-converted" hidden>Save GLB</button>
     </div>
   </header>
@@ -90,7 +90,7 @@
       </section>
       <section class="assembly">
         <div class="section-heading"><h2>Assembly</h2><button id="show-all">Show all</button></div>
-        <div id="tree" aria-label="Assembly components">Open a GLB to inspect its components.</div>
+        <div id="tree" aria-label="Assembly components">Open a model to inspect its components.</div>
       </section>
       <section id="inspector" hidden>
         <h2 id="selected-name"></h2>

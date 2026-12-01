@@ -14,6 +14,7 @@ app_files = (
 three_files = (
     'LICENSE', 'build/three.module.js', 'build/three.core.js',
     'examples/jsm/controls/OrbitControls.js', 'examples/jsm/loaders/GLTFLoader.js',
+    'examples/jsm/loaders/STLLoader.js',
     'examples/jsm/utils/BufferGeometryUtils.js', 'examples/jsm/lines/LineMaterial.js',
     'examples/jsm/lines/LineSegmentsGeometry.js', 'examples/jsm/lines/LineSegments2.js',
 )

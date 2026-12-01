@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
@@ -362,23 +363,23 @@ function updateVisibility() {
   render();
 }
 
-function buildTree(gltf) {
+function buildTree(parser) {
   const meshParts = new Map();
   const hierarchy = [];
   let triangles = 0;
 
   function visit(object, container) {
-    const nodeIndex = gltf.parser.associations.get(object)?.nodes;
-    const definition = gltf.parser.json.nodes?.[nodeIndex];
-    if (!definition) {
+    const nodeIndex = parser?.associations.get(object)?.nodes;
+    const definition = parser?.json.nodes?.[nodeIndex];
+    if (parser && !definition) {
       for (const child of object.children) visit(child, container);
       return;
     }
-    const originalName = definition.name || `Component ${nodeIndex + 1}`;
+    const originalName = parser ? definition.name || `Component ${nodeIndex + 1}` : object.name;
     const name = originalName.replaceAll('_', ' ');
     const entry = { name, originalName, children: [], parts: [] };
-    if (definition.mesh !== undefined) {
-      const meshes = object.isMesh ? [object] : object.children.filter(child => child.isMesh && gltf.parser.associations.get(child)?.nodes === undefined);
+    if (parser ? definition.mesh !== undefined : object.isMesh) {
+      const meshes = object.isMesh ? [object] : object.children.filter(child => child.isMesh && parser.associations.get(child)?.nodes === undefined);
       const materials = [];
       const clones = new Map();
       for (const mesh of meshes) {
@@ -408,7 +409,7 @@ function buildTree(gltf) {
     if (entry.parts.length) container.push(entry);
   }
 
-  for (const child of gltf.scene.children) visit(child, hierarchy);
+  for (const child of root.children) visit(child, hierarchy);
   if (!leaves.length) throw new Error('This model has no renderable mesh components.');
   const format = new Intl.NumberFormat();
   root.userData.summary = `${format.format(leaves.length)} components · ${format.format(triangles)} triangles`;
@@ -463,25 +464,43 @@ function dispose(object) {
   for (const texture of textures) texture.dispose();
 }
 
+async function loadStl(url, name, progress) {
+  const geometry = await new STLLoader().loadAsync(url, progress);
+  geometry.computeBoundingBox();
+  if (geometry.boundingBox.isEmpty() || !['x', 'y', 'z'].every(axis =>
+    Number.isFinite(geometry.boundingBox.min[axis]) && Number.isFinite(geometry.boundingBox.max[axis]))) {
+    geometry.dispose();
+    throw new Error('This STL contains no valid mesh.');
+  }
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: mono }));
+  mesh.name = name.replace(/\.stl$/i, '');
+  mesh.scale.setScalar(0.001); // STL has no units. Treat coordinates as millimeters in the meter-based viewer.
+  const model = new THREE.Group();
+  model.add(mesh);
+  return { scene: model };
+}
+
 async function load(url, name, local = false, onProgress) {
   const current = ++request;
   if (!onProgress) {
     status.hidden = false;
     status.textContent = `Loading ${name}…`;
   }
-  let gltf;
   try {
-    gltf = await new GLTFLoader().loadAsync(url, progress => {
+    const reportProgress = progress => {
       if (current !== request || !progress.total) return;
       if (onProgress) onProgress(progress.loaded / progress.total);
       else status.textContent = `Loading ${name} · ${Math.round(progress.loaded / progress.total * 100)}%`;
-    });
+    };
+    const model = /\.stl$/i.test(name)
+      ? await loadStl(url, name, reportProgress)
+      : await new GLTFLoader().loadAsync(url, reportProgress);
     if (current !== request) {
-      dispose(gltf.scene);
+      dispose(model.scene);
       return;
     }
-    if (!gltf.scene.getObjectByProperty('isMesh', true)) {
-      dispose(gltf.scene);
+    if (!model.scene.getObjectByProperty('isMesh', true)) {
+      dispose(model.scene);
       throw new Error('This GLB contains no meshes.');
     }
     if (root) {
@@ -489,11 +508,11 @@ async function load(url, name, local = false, onProgress) {
       dispose(root);
     }
     edgeJob++;
-    root = gltf.scene;
+    root = model.scene;
     entries = [];
     leaves = [];
     selected = undefined;
-    buildTree(gltf);
+    buildTree(model.parser);
     scene.add(root);
     bounds.setFromObject(root);
     bounds.getBoundingSphere(sphere);
@@ -514,7 +533,7 @@ async function load(url, name, local = false, onProgress) {
     if (current !== request) return;
     status.hidden = false;
     status.textContent = error.response?.status === 404 && !local
-      ? 'No default model found. Choose Open model to load a GLB or STEP file.'
+      ? 'No default model found. Choose Open model to load a GLB, STEP, or STL file.'
       : `Could not open ${name}. ${error.message}`;
     if (error.response?.status !== 404) console.error(error);
   } finally {
@@ -766,7 +785,7 @@ function conversionProgress(name) {
 
 async function openModel(file) {
   if (stepConversion) return;
-  if (/\.glb$/i.test(file.name)) {
+  if (/\.(glb|stl)$/i.test(file.name)) {
     if (await load(URL.createObjectURL(file), file.name, true)) {
       convertedModel = undefined;
       $('save-converted').hidden = true;
@@ -775,7 +794,7 @@ async function openModel(file) {
   }
   if (!/\.st(e)?p$/i.test(file.name)) {
     status.hidden = false;
-    status.textContent = 'Select a GLB, STP, or STEP file.';
+    status.textContent = 'Select a GLB, STEP, STP, or STL file.';
     return;
   }
   ++request;

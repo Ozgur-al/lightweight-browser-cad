@@ -6,7 +6,7 @@ To share the workspace with people on your local subnet, double-click `Share Vie
 
 ## 3D Viewer
 
-Use **Open model** for `.glb`, `.stp`, or `.step`. STEP files are converted locally with OpenCascade and open automatically when conversion finishes. Use **Save GLB** to keep a converted copy or **Cancel conversion** to stop a pending conversion. The local launcher can also open an optional `model.glb` placed beside it.
+Use **Open model** for `.glb`, `.stp`, `.step`, or `.stl`. ASCII and binary STL files open directly in the browser as a single mesh. STL files have no unit metadata, so the viewer treats their coordinates as millimeters. STEP files are converted locally with OpenCascade and open automatically when conversion finishes. Use **Save GLB** to keep a converted copy or **Cancel conversion** to stop a pending conversion. The local launcher can also open an optional `model.glb` placed beside it.
 
 - **Display** offers shaded, shaded with feature edges, triangle wireframe, and transparent modes. Choose imported colors, automatic component colors, or monochrome.
 - **Section view** clips along one viewer axis at a time. Use the slider, enter a coordinate in millimeters relative to the viewer origin, or click **Pick on axis or model** and choose a point on the highlighted axis guide or model. **Flip cut direction** shows the other side.

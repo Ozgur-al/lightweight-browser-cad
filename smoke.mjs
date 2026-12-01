@@ -161,6 +161,31 @@ try {
   assert.equal(await page.locator('.part input:not(:checked)').count(), 0);
   await page.keyboard.press('Escape');
   assert.ok(await page.locator('#inspector').isHidden());
+
+  const asciiStl = Buffer.from(`solid triangle
+facet normal 0 0 1
+outer loop
+vertex 0 0 0
+vertex 20 0 0
+vertex 0 20 0
+endloop
+endfacet
+endsolid triangle`);
+  const binaryStl = Buffer.alloc(134);
+  binaryStl.writeUInt32LE(1, 80);
+  binaryStl.writeFloatLE(1, 92);
+  binaryStl.writeFloatLE(20, 108);
+  binaryStl.writeFloatLE(20, 124);
+  for (const [name, buffer] of [['ASCII.stl', asciiStl], ['Binary.STL', binaryStl]]) {
+    await page.locator('#file').setInputFiles({ name, mimeType: 'model/stl', buffer });
+    await page.getByText(name, { exact: true }).waitFor();
+    assert.equal(await parts.count(), 1);
+    assert.match(await page.locator('#mesh-info').innerText(), /\b1 triangles\b/);
+    await page.locator('[data-axis="x"]').click();
+    await page.locator('#cut').fill('500');
+    assert.equal(Number(await coordinate.inputValue()), 10, 'STL coordinates should be treated as millimeters');
+  }
+
   assert.deepEqual(errors, []);
   console.log('Browser smoke check passed');
 } finally {
