@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { BoxGeometry, Group, LatheGeometry, Mesh, Vector2 } from 'three';
+import { BoxGeometry, Group, LatheGeometry, Mesh, Quaternion, Vector2, Vector3 } from 'three';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { appendSectionFaces } from './section-geometry.js';
+import { alignPointTriples, circleThrough, faceClearance } from './inspection-geometry.js';
+
+const triple = [new Vector3(3, 0, 2), new Vector3(0, 3, 2), new Vector3(-3, 0, 2)];
+assert.equal(circleThrough(triple).radius, 3);
+assert.deepEqual(circleThrough(triple).center.toArray(), [0, 0, 2]);
+assert.equal(circleThrough([triple[0], triple[0], triple[2]]), undefined);
+const normal = new Vector3(0, 0, 1);
+assert.equal(faceClearance({ point: triple[0], normal }, { point: new Vector3(15, 15, 7), normal: normal.clone().negate() }).distance, 5);
+assert.equal(faceClearance({ point: triple[0], normal }, { point: triple[1], normal: new Vector3(1, 0, 0) }), undefined);
+const turned = new Quaternion().setFromAxisAngle(normal, Math.PI / 2);
+const moved = new Vector3(1, 2, 3);
+const alignedTriple = triple.map(point => point.clone().applyQuaternion(turned).add(moved));
+assert.ok(alignPointTriples(triple, alignedTriple).error < 1e-10);
 
 function outline(points) {
   return points.flatMap((point, i) => [...point, 0, ...points[(i + 1) % points.length], 0]);
@@ -155,6 +168,27 @@ try {
     }, { png: screenshot.toString('base64'), color, half });
   }
 
+  async function sameFraming(before, after) {
+    const difference = await page.evaluate(async images => {
+      const [first, second] = await Promise.all(images.map(async png => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${png}`;
+        await image.decode();
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, image.width, image.height).data;
+      }));
+      if (first.length !== second.length) return 1;
+      let changed = 0;
+      for (let i = 0; i < first.length; i += 4) {
+        if (Math.max(...[0, 1, 2].map(channel => Math.abs(first[i + channel] - second[i + channel]))) > 12) changed++;
+      }
+      return changed * 4 / first.length;
+    }, [before.toString('base64'), after.toString('base64')]);
+    assert.ok(difference < 0.003, `Expected the same framing, but ${(difference * 100).toFixed(2)}% of pixels changed`);
+  }
+
   const cyan = [118, 239, 255];
   await snap.selectOption('vertex');
   await page.locator('#measure').click();
@@ -211,6 +245,12 @@ try {
   assert.equal(await page.locator('.part input:not(:checked)').count(), 0);
   await page.keyboard.press('Escape');
   assert.ok(await page.locator('#inspector').isHidden());
+
+  const assembled = await canvas.screenshot();
+  await page.locator('#explode').fill('65');
+  assert.ok(!(await canvas.screenshot()).equals(assembled), 'A single multi-part assembly should explode by component');
+  await page.getByRole('button', { name: 'Reset exploded view' }).click();
+  await sameFraming(assembled, await canvas.screenshot());
 
   const asciiStl = Buffer.from(`solid triangle
 facet normal 0 0 1
@@ -285,6 +325,19 @@ endsolid triangle`);
   const offCenter = { x: Math.round(size.width * 0.59), y: Math.round(size.height * 0.54) };
   await snap.selectOption('surface');
   await page.locator('#measure').click();
+  await canvas.click({ position: offCenter });
+  const beforeOrbit = await canvas.screenshot();
+  await canvas.hover({ position: offCenter });
+  const rect = await canvas.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(rect.x + offCenter.x + 65, rect.y + offCenter.y + 32, { steps: 5 });
+  await page.mouse.up();
+  assert.ok(!(await canvas.screenshot()).equals(beforeOrbit), 'Dragging should rotate the model around the surface point');
+  await canvas.click({ position: offCenter });
+  assert.ok(await readDistance() < 0.06, 'The original surface point should stay under the drag start');
+
+  await page.locator('[data-view="front"]').click();
+  await page.locator('#measure').click();
   await canvas.evaluate(element => element.addEventListener('pointerup', event => {
     element.dataset.zoomTestCursor = JSON.stringify([event.clientX, event.clientY]);
   }, { once: true }));
@@ -322,6 +375,33 @@ endsolid triangle`);
   const right = await marker(color, 'right');
   assert.ok(left.count > 2000 && Math.abs(left.count - right.count) / left.count < 0.05,
     'Equal parallel faces at different depths should have the same size and unlit color');
+  const kind = page.locator('#measure-kind');
+  await kind.selectOption('clearance');
+  await page.locator('#measure').click();
+  for (const { x, y } of [left, right]) await canvas.click({ position: { x, y } });
+  assert.equal(await hint.innerText(), 'Clearance 60.000 mm');
+  async function enterRim(points) {
+    await snap.selectOption('free');
+    await page.locator('#measure').click();
+    for (const point of points) {
+      for (const [index, axis] of ['x', 'y', 'z'].entries()) await page.locator(`#measure-coordinates [name="${axis}"]`).fill(String(point[index]));
+      await page.getByRole('button', { name: 'Add point (mm)' }).click();
+    }
+  }
+  const rim = [[0, 5, 0], [5, 0, 0], [-5, 0, 0]];
+  await kind.selectOption('diameter');
+  await enterRim(rim);
+  assert.equal(await hint.innerText(), 'Diameter 10.000 mm');
+  await kind.selectOption('centers');
+  await enterRim([...rim, ...rim.map(([x, y, z]) => [x + 20, y, z])]);
+  assert.equal(await hint.innerText(), 'Center distance 20.000 mm');
+  await kind.selectOption('distance');
+  await page.locator('#measurement-history summary').click();
+  const history = page.locator('#history-list li span');
+  assert.deepEqual((await history.allTextContents()).slice(0, 3), ['Center distance 20.000 mm', 'Diameter 10.000 mm', 'Clearance 60.000 mm']);
+  await page.getByRole('button', { name: 'Clear history' }).click();
+  assert.equal(await history.count(), 0);
+  await page.locator('#measurement-history summary').click();
 
   const pinProfile = [[0, -25], [5, -25], [5, 15], [10, 15], [10, 25], [0, 25]];
   const pin = new Mesh(new LatheGeometry(pinProfile.map(([r, y]) => new Vector2(r, y)), 32));
@@ -335,6 +415,123 @@ endsolid triangle`);
   assert.ok((await marker([233, 166, 83])).count > 1000, 'A sliced stepped pin should show its cut face');
   await page.locator('[data-axis="off"]').click();
   assert.equal((await marker([233, 166, 83])).count, 0, 'Turning sectioning off should remove the cut face');
+
+  const file = page.locator('#file');
+  await file.setInputFiles({ name: 'Reference.stl', mimeType: 'model/stl', buffer: Buffer.from(cube) });
+  await page.locator('#filename').filter({ hasText: 'Reference.stl' }).waitFor();
+  await page.locator('#add-models').setInputFiles({ name: 'Moving.stl', mimeType: 'model/stl', buffer: Buffer.from(cube) });
+  await models.getByText('Moving.stl', { exact: true }).click();
+  await page.locator('#model-placement summary').click();
+  const xPlacement = page.locator('#model-transform [name="x"]');
+  await xPlacement.fill('40');
+  await page.locator('#model-transform [name="rz"]').fill('90');
+  await page.getByRole('button', { name: 'Apply placement' }).click();
+  await page.locator('[data-view="front"]').click();
+  const opaque = await canvas.screenshot();
+  const opacity = page.locator('#model-opacity');
+  await opacity.fill('40');
+  await opacity.press('Tab');
+  assert.ok(!(await canvas.screenshot()).equals(opaque), 'Per-model opacity should change the viewport');
+  await page.getByRole('button', { name: 'Fit selection' }).click();
+  assert.equal(await page.locator('.model input:checked').count(), 2, 'Fit selection should keep other models visible');
+  await page.locator('[data-axis="angled"]').click();
+  await page.locator('#cut-azimuth').fill('45');
+  await page.locator('#cut-azimuth').press('Tab');
+  await coordinate.fill('28.284');
+  await coordinate.press('Enter');
+  await page.locator('#slice-only').check();
+  await page.locator('#view-section').click();
+  await opacity.fill('100');
+  await opacity.press('Tab');
+  assert.ok((await marker([233, 166, 83])).count > 1000, 'Angled slice-only mode should show the cut face');
+  const cutSlider = page.locator('#cut');
+  await cutSlider.scrollIntoViewIfNeeded();
+  const slider = await cutSlider.boundingBox();
+  await page.mouse.move(slider.x + slider.width * 0.75, slider.y + slider.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(slider.x + slider.width * 0.72, slider.y + slider.height / 2);
+  assert.equal((await marker([233, 166, 83])).count, 0, 'Dragging the slider should use the lightweight preview');
+  await page.mouse.up();
+  assert.ok((await marker([233, 166, 83])).count > 1000, 'Releasing the slider should rebuild the cut face');
+  await coordinate.fill('28.284');
+  await coordinate.press('Enter');
+  await opacity.fill('40');
+  await opacity.press('Tab');
+  const reference = page.getByRole('checkbox', { name: 'Show Reference.stl' });
+  await reference.uncheck();
+  const savedImage = await canvas.screenshot();
+  await page.locator('#saved-view-panel summary').click();
+  await page.locator('#view-name').fill('Angled inspection');
+  await page.getByRole('button', { name: 'Save view' }).click();
+  await page.locator('[data-axis="off"]').click();
+  await reference.check();
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  await page.getByRole('button', { name: 'Restore', exact: true }).click();
+  assert.equal(await xPlacement.inputValue(), '40');
+  assert.equal(await opacity.inputValue(), '40');
+  assert.equal(await page.locator('[data-axis="angled"]').getAttribute('aria-pressed'), 'true');
+  assert.ok(await page.locator('#slice-only').isChecked());
+  assert.ok(!await reference.isChecked());
+  assert.equal(Number(await coordinate.inputValue()), 28.284);
+  await sameFraming(savedImage, await canvas.screenshot());
+
+  await page.locator('[data-axis="off"]').click();
+  await reference.check();
+  await page.locator('[data-view="front"]').click();
+  const search = page.locator('#assembly-search');
+  await search.fill('moving');
+  assert.ok(await models.getByText('Moving.stl', { exact: true }).isVisible());
+  assert.ok(!await models.getByText('Reference.stl', { exact: true }).isVisible());
+  await page.locator('#assembly-groups summary').click();
+  await page.getByRole('button', { name: 'Select matches' }).click();
+  assert.equal(await page.locator('#group-count').innerText(), '1 component selected');
+  await page.locator('#group-name').fill('Comparison parts');
+  await page.getByRole('button', { name: 'Save group' }).click();
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await page.getByRole('button', { name: 'Select group' }).click();
+  await page.getByRole('button', { name: 'Hide selection' }).click();
+  assert.ok(!await page.getByRole('checkbox', { name: 'Show Moving.stl' }).isChecked());
+  await search.clear();
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  for (const name of ['Reference.stl', 'Moving.stl']) await models.getByText(name, { exact: true }).click({ modifiers: ['Control'] });
+  assert.equal(await page.locator('#group-count').innerText(), '2 components selected');
+  await page.getByRole('button', { name: 'Select group' }).click();
+  await page.getByRole('button', { name: 'Isolate selection' }).click();
+  assert.ok(!await reference.isChecked());
+  assert.ok(await page.getByRole('checkbox', { name: 'Show Moving.stl' }).isChecked());
+  await page.locator('#show-all').click();
+  await page.locator('#assembly-groups summary').click();
+
+  const fitted = await canvas.screenshot();
+  await page.locator('#explode').fill('100');
+  assert.ok(!(await canvas.screenshot()).equals(fitted), 'Explosion should move the components apart');
+  await page.locator('[data-axis="x"]').click();
+  await cutSlider.fill('1000');
+  assert.ok(Number(await coordinate.inputValue()) > 50, 'The section bounds should follow the exploded parts');
+  await page.getByRole('button', { name: 'Reset exploded view' }).click();
+  assert.equal(Number(await coordinate.inputValue()), 50, 'Reset should restore the original assembly extents');
+  assert.equal(await xPlacement.inputValue(), '40', 'Explosion should preserve model placement');
+  await page.locator('[data-axis="off"]').click();
+  await sameFraming(fitted, await canvas.screenshot());
+
+  const scale = Math.min(size.width, size.height) / (2 * 1.08 * Math.hypot(30, 10, 10));
+  await page.getByRole('button', { name: 'Cut from face' }).click();
+  await canvas.click({ position: { x: size.width / 2 - 20 * scale, y: size.height / 2 } });
+  assert.equal(await page.locator('#coordinate-label').innerText(), 'Offset from face (mm)');
+  assert.equal(Number(await coordinate.inputValue()), 0, 'The section should start on the selected face');
+  assert.ok(Math.abs(Number(await page.locator('#cut-azimuth').inputValue()) + 90) < 0.001);
+  await coordinate.fill('5');
+  await coordinate.press('Enter');
+  assert.equal(Number(await coordinate.inputValue()), 5);
+  assert.ok((await marker([233, 166, 83])).count > 1000, 'An inward face offset should show a cut face');
+  await page.locator('[data-axis="off"]').click();
+
+  await page.getByRole('button', { name: 'Align by points' }).click();
+  for (const center of [40, 0]) for (const [x, y] of [[-9, 9], [9, 9], [-9, -9]]) {
+    await canvas.click({ position: { x: size.width / 2 + (center + x - 20) * scale, y: size.height / 2 - y * scale } });
+  }
+  assert.equal(await hint.innerText(), 'Alignment residual 0.000 mm');
+  assert.equal(Number(await xPlacement.inputValue()), 0, 'The matched vertices should align the moving model to the reference');
 
   assert.deepEqual(errors, []);
   console.log('Browser smoke check passed');

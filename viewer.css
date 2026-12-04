@@ -65,17 +65,32 @@ input[type="range"] { width: 100%; margin: 0 0 .6rem; accent-color: var(--accent
 input[type="checkbox"] { accent-color: var(--accent); }
 .section-heading { margin-bottom: .65rem; }
 .section-heading h2 { margin: 0; }
-.assembly { flex: 1 1 auto; min-height: 9rem; display: flex; flex-direction: column; }
-#tree { color: var(--muted); font-size: .875rem; min-height: 0; overflow: auto; }
+.assembly { flex: 1 0 auto; min-height: 18rem; display: flex; flex-direction: column; }
+#explode, #assembly-search, #group-name, #group-list { width: 10rem; }
+#explode { margin: 0; }
+#reset-explode { align-self: flex-end; }
+#assembly-groups { margin: .4rem 0; }
+#assembly-groups summary, #measurement-history summary { cursor: pointer; font-size: .875rem; }
+#assembly-groups .actions { margin: .4rem 0; }
+#group-count, #assembly-no-matches, #history-empty, #history-list { color: var(--muted); font-size: .825rem; }
+#history-list { max-height: 12rem; overflow: auto; padding-left: 1.45rem; }
+#history-list small { color: var(--muted); overflow-wrap: anywhere; }
+#tree { color: var(--muted); font-size: .875rem; min-height: 5rem; max-height: 42vh; overflow: auto; }
 #tree ul { padding-left: .75rem; margin: 0; list-style: none; border-left: 1px solid var(--line); }
 #tree > ul { border: 0; padding: 0; }
 .part { display: flex; align-items: center; gap: .35rem; }
 .part button { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 1px solid transparent; }
 .part button:hover, .part button[aria-current="true"] { background: #273b50; color: #e7f4ff; }
+.part button[data-group-selected] { border-color: var(--accent); }
 .part.model button { font-weight: 650; }
 .swatch { display: inline-block; width: .62rem; height: .62rem; margin-right: .5rem; border-radius: 50%; }
 #selected-name { overflow-wrap: anywhere; }
 #inspector .actions { margin-top: .55rem; }
+#model-placement { margin-top: .65rem; }
+#model-placement summary, #saved-view-panel summary { cursor: pointer; font-size: .875rem; }
+#model-placement input[type="number"], #cut-angles input { width: 7rem; }
+#view-name, #saved-views { width: 10rem; }
+#view-status, #placement-status { margin-top: .35rem; font-size: .825rem; }
 #drawing-viewport { position: relative; min-height: 0; background: #141d29; }
 #drawing-canvas { cursor: crosshair; }
 #drawing-status { position: absolute; z-index: 1; bottom: 2.65rem; left: .9rem; max-width: calc(100% - 1.8rem); padding: .4rem .65rem; border: 1px solid var(--line); border-radius: .4rem; background: #171f2bf0; color: #e8edf7; font-size: .875rem; pointer-events: none; }

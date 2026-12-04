@@ -9,7 +9,7 @@ output = root / 'CAD-Workspace-Windows-x64-Setup.zip'
 app_files = (
     'README.md', 'Open Viewer.cmd', 'Share Viewer.cmd', 'serve.mjs', 'cad-io.mjs',
     'cad-client.js', 'convert.py', 'drawing-io.py', 'index.html', 'viewer.css',
-    'viewer.js', 'section-geometry.js', 'drawing.js', 'drawing-geometry.js',
+    'viewer.js', 'section-geometry.js', 'inspection-geometry.js', 'drawing.js', 'drawing-geometry.js',
 )
 three_files = (
     'LICENSE', 'build/three.module.js', 'build/three.core.js',

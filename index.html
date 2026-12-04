@@ -51,6 +51,7 @@
       <div class="view-tools" aria-label="Camera views">
         <button data-view="iso">ISO</button><button data-view="front">Front</button><button data-view="top">Top</button><button data-view="side">Side</button><button id="fit">Fit</button>
         <button id="measure" aria-pressed="false" disabled>Measure</button>
+        <select id="measure-kind" aria-label="Measurement type" disabled><option value="distance">Point-to-point</option><option value="clearance">Face clearance</option><option value="diameter">Hole diameter</option><option value="centers">Center distance</option></select>
         <select id="measure-snap" aria-label="Measurement endpoint" disabled>
           <option value="surface">Surface point</option><option value="edge">Mesh edge</option><option value="vertex">Mesh vertex</option><option value="free">Free space</option>
           <option value="section-plane" data-section disabled>Section plane</option><option value="section-edge" data-section disabled>Section edge</option>
@@ -65,7 +66,7 @@
         </form>
       </div>
       <p id="pick-hint" role="status" hidden></p>
-      <div class="viewport-footer"><span id="mesh-info"></span><span>Drag to orbit · Right-drag to pan · Scroll to zoom at cursor</span></div>
+      <div class="viewport-footer"><span id="mesh-info"></span><span>Drag from a surface to orbit · Right-drag to pan · Scroll to zoom at cursor</span></div>
       <div id="status" role="status">Loading viewer…</div>
       <div id="convert-progress" hidden>
         <p id="convert-name"></p>
@@ -83,22 +84,77 @@
       <section>
         <h2>Section view</h2>
         <div class="segmented" id="axes" aria-label="Section axis">
-          <button data-axis="off" aria-pressed="true">Off</button><button data-axis="x" aria-pressed="false">X</button><button data-axis="y" aria-pressed="false">Y</button><button data-axis="z" aria-pressed="false">Z</button>
+          <button data-axis="off" aria-pressed="true">Off</button><button data-axis="x" aria-pressed="false">X</button><button data-axis="y" aria-pressed="false">Y</button><button data-axis="z" aria-pressed="false">Z</button><button data-axis="angled" aria-pressed="false">Angled</button>
         </div>
-        <label class="field cut-label"><span>Coordinate (mm)</span><input id="coordinate" type="number" step="any" disabled></label>
+        <div id="cut-angles" hidden>
+          <label class="field cut-label">Azimuth (°)<input id="cut-azimuth" type="number" value="45" step="any"></label>
+          <label class="field">Elevation (°)<input id="cut-elevation" type="number" value="0" step="any" min="-90" max="90"></label>
+        </div>
+        <label class="field cut-label"><span id="coordinate-label">Coordinate (mm)</span><input id="coordinate" type="number" step="any" disabled></label>
         <input id="cut" type="range" min="0" max="1000" step="any" value="500" aria-label="Section position" disabled>
         <button id="pick-section" aria-pressed="false" disabled>Pick on axis or model</button>
+        <button id="cut-from-face" aria-pressed="false" disabled>Cut from face</button>
         <button id="view-section" disabled>Look at section</button>
         <label class="check"><input id="flip" type="checkbox" disabled> Flip cut direction</label>
+        <label class="check"><input id="slice-only" type="checkbox" disabled> Slice only</label>
+      </section>
+      <section>
+        <details id="saved-view-panel">
+          <summary>Saved views</summary>
+          <label class="field">View<select id="saved-views" disabled></select></label>
+          <label class="field">Name<input id="view-name" type="text" maxlength="80" disabled></label>
+          <div class="actions"><button id="save-view" disabled>Save view</button><button id="restore-view" disabled>Restore</button><button id="delete-view" disabled>Delete</button></div>
+          <p id="view-status" role="status" hidden></p>
+        </details>
+      </section>
+      <section>
+        <details id="measurement-history">
+          <summary>Measurement history <span id="history-count" aria-hidden="true"></span></summary>
+          <p id="history-empty">Completed measurements appear here.</p>
+          <ol id="history-list" aria-label="Completed measurements"></ol>
+          <button id="clear-history" disabled>Clear history</button>
+        </details>
       </section>
       <section class="assembly">
         <div class="section-heading"><h2>Assembly</h2><button id="show-all">Show all</button></div>
+        <label class="field">Explode <input id="explode" type="range" min="0" max="100" value="0" aria-label="Explode assembly" disabled></label>
+        <button id="reset-explode" disabled>Reset exploded view</button>
+        <label class="field">Find parts <input id="assembly-search" type="search" disabled></label>
+        <details id="assembly-groups">
+          <summary>Assembly groups</summary>
+          <div class="actions">
+            <button id="group-toggle" disabled>Add to selection</button><button id="group-matches" disabled>Select matches</button>
+            <button id="group-clear" disabled>Clear selection</button>
+            <button id="group-hide" disabled>Hide selection</button><button id="group-isolate" disabled>Isolate selection</button>
+          </div>
+          <p id="group-count" role="status">0 components selected</p>
+          <label class="field">Group name<input id="group-name" type="text" maxlength="80" disabled></label>
+          <label class="field">Saved group<select id="group-list" disabled></select></label>
+          <div class="actions">
+            <button id="group-save" disabled>Save group</button><button id="group-load" disabled>Select group</button><button id="group-delete" disabled>Delete group</button>
+          </div>
+        </details>
+        <p id="assembly-no-matches" hidden>No matching parts.</p>
         <div id="tree" aria-label="Assembly components">Open a model to inspect its components.</div>
       </section>
       <section id="inspector" hidden>
         <h2 id="selected-name"></h2>
         <label class="field">Part color<input id="color" type="color" value="#a7b4cf"></label>
-        <div class="actions"><button id="isolate">Isolate</button><button id="reset-color">Reset color</button><button id="remove-model" hidden>Remove model</button></div>
+        <div class="actions"><button id="fit-selection">Fit selection</button><button id="isolate">Isolate</button><button id="reset-color">Reset color</button><button id="remove-model" hidden>Remove model</button></div>
+        <details id="model-placement" hidden>
+          <summary>Model placement and transparency</summary>
+          <form id="model-transform">
+            <label class="field">X (mm)<input name="x" type="number" step="any" required></label>
+            <label class="field">Y (mm)<input name="y" type="number" step="any" required></label>
+            <label class="field">Z (mm)<input name="z" type="number" step="any" required></label>
+            <label class="field">Rotate X (°)<input name="rx" type="number" step="any" required></label>
+            <label class="field">Rotate Y (°)<input name="ry" type="number" step="any" required></label>
+            <label class="field">Rotate Z (°)<input name="rz" type="number" step="any" required></label>
+            <div class="actions"><button>Apply placement</button><button id="reset-placement" type="button">Reset</button><button id="align-model" type="button" aria-pressed="false">Align by points</button></div>
+          </form>
+          <p id="placement-status" role="status" hidden></p>
+          <label class="field">Opacity (%)<input id="model-opacity" type="number" min="10" max="100" step="1" value="100"></label>
+        </details>
       </section>
     </aside>
   </main>

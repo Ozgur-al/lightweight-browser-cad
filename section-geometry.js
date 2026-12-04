@@ -130,21 +130,26 @@ function findParent(node, ring, parent) {
 
 export function appendSectionFaces(segments, axis, cut, faces) {
   if (!segments.length) return;
-  const normal = 'xyz'.indexOf(axis);
-  const u = (normal + 1) % 3;
-  const v = (normal + 2) % 3;
-  const originU = segments[u], originV = segments[v];
+  const normal = typeof axis === 'string' ? new Vector3().setComponent('xyz'.indexOf(axis), 1) : axis;
+  const origin = new Vector3().fromArray(segments);
+  origin.addScaledVector(normal, cut - origin.dot(normal));
+  const u = (Math.abs(normal.z) > 0.9 ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1)).cross(normal).normalize();
+  const v = new Vector3().crossVectors(normal, u);
+  const projected = [];
+  const point = new Vector3();
   let span = 0;
   for (let i = 0; i < segments.length; i += 3) {
-    span = Math.max(span, Math.abs(segments[i + u] - originU), Math.abs(segments[i + v] - originV));
+    point.fromArray(segments, i).sub(origin);
+    const x = point.dot(u), y = point.dot(v);
+    projected.push(x, y);
+    span = Math.max(span, Math.abs(x), Math.abs(y));
   }
   const tolerance = Math.max(span * 1e-8, 1e-10);
   const vertices = new Map();
   const points = [];
   const neighbors = [];
   function vertex(offset) {
-    const x = segments[offset + u] - originU;
-    const y = segments[offset + v] - originV;
+    const x = projected[offset], y = projected[offset + 1];
     const key = `${Math.round(x / tolerance)},${Math.round(y / tolerance)}`;
     if (!vertices.has(key)) {
       vertices.set(key, points.length);
@@ -153,8 +158,8 @@ export function appendSectionFaces(segments, axis, cut, faces) {
     }
     return vertices.get(key);
   }
-  for (let i = 0; i < segments.length; i += 6) {
-    const a = vertex(i), b = vertex(i + 3);
+  for (let i = 0; i < projected.length; i += 4) {
+    const a = vertex(i), b = vertex(i + 2);
     if (a === b) continue;
     neighbors[a].add(b);
     neighbors[b].add(a);
@@ -170,17 +175,14 @@ export function appendSectionFaces(segments, axis, cut, faces) {
     ring.filled = !parent.filled;
     if (!ring.filled) parent.holes.push(ring.contour);
   }
-  const point = [0, 0, 0];
-  point[normal] = cut;
   for (const { filled, contour, holes } of rings) {
     if (!filled) continue;
     const triangles = ShapeUtils.triangulateShape(contour, holes);
     const ringVertices = contour.concat(...holes);
     for (const triangle of triangles) for (const index of triangle) {
       const vertex = ringVertices[index];
-      point[u] = vertex.x + originU;
-      point[v] = vertex.y + originV;
-      faces.push(...point);
+      point.copy(origin).addScaledVector(u, vertex.x).addScaledVector(v, vertex.y);
+      faces.push(point.x, point.y, point.z);
     }
   }
 }
